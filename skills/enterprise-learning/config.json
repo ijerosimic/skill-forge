@@ -7,10 +7,7 @@
     "purge_probability": 0.01
   },
   "learning": {
-    "llm_enabled_by_default": false,
-    "min_evidence_to_create": 5,
-    "max_confidence": 0.90,
-    "confidence_decay_on_correction": 0.10
+    "max_confidence": 0.90
   },
   "export": {
     "default_min_confidence": 0.50,

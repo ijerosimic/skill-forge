@@ -6,15 +6,11 @@ SKILL_DIR=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' ~/.claude/settings.jso
 bash "$SKILL_DIR/scripts/learn.sh" $ARGUMENTS
 ```
 
-If the skill dir cannot be resolved, try: `bash ~/enterprise-claude-learning/scripts/learn.sh`
+If the skill dir cannot be resolved, try: `bash ~/skill-forge/skills/enterprise-learning/scripts/learn.sh`
 
 Supported arguments (pass via $ARGUMENTS):
-- (no args)       Rule-based analysis only — no LLM cost
-- --llm           Also run LLM-assisted analysis (opt-in, uses tokens)
+- (no args)       Analyze current project observations
 - --global        Analyze global cross-project observations
-- --min-obs N     Require at least N observations before analyzing
-
-IMPORTANT: By default this runs rule-based analysis only — no LLM API calls are made.
-Only pass --llm if the user explicitly requests it.
+- --min-obs N     Require at least N observations before analyzing (default: 20)
 
 After running, show the user a summary of what was learned and suggest running /instinct-status to review.
