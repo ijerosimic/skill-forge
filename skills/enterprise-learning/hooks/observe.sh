@@ -9,7 +9,6 @@
 
 set -uo pipefail
 
-# ── Configuration ──────────────────────────────────────────────────────────────
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_FILE="$SKILL_DIR/config.json"
 INSTINCT_HOME="${ENTERPRISE_INSTINCT_HOME:-$HOME/.claude/enterprise-instincts}"
@@ -24,33 +23,19 @@ log_error() {
 }
 
 hash_value() {
-    # Try GNU sha256sum, then BSD shasum, then fallback
     echo -n "$1" | sha256sum 2>/dev/null | cut -c1-12 || \
     echo -n "$1" | shasum -a 256 2>/dev/null | cut -c1-12 || \
     echo "unknown"
 }
 
 get_project_hash() {
-    local hash=""
-    # Priority 1: Explicit env var
-    if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
-        hash_value "$CLAUDE_PROJECT_DIR"
-        return
-    fi
-    # Priority 2: Git remote URL (portable across machines)
+    [ -n "${CLAUDE_PROJECT_DIR:-}" ] && { hash_value "$CLAUDE_PROJECT_DIR"; return; }
     local remote
     remote=$(git remote get-url origin 2>/dev/null || echo "")
-    if [ -n "$remote" ]; then
-        hash_value "$remote"
-        return
-    fi
-    # Priority 3: Repo root path (machine-local)
+    [ -n "$remote" ] && { hash_value "$remote"; return; }
     local root
     root=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
-    if [ -n "$root" ]; then
-        hash_value "$root"
-        return
-    fi
+    [ -n "$root" ] && { hash_value "$root"; return; }
     echo "global"
 }
 
@@ -59,15 +44,15 @@ get_project_hash() {
 categorize_bash() {
     local cmd="$1"
     case "$cmd" in
-        git\ *|"git")                                    echo "git" ;;
-        npm\ *|npx\ *|yarn\ *|pnpm\ *)                  echo "node-pkg" ;;
+        git\ *|"git")                                     echo "git" ;;
+        npm\ *|npx\ *|yarn\ *|pnpm\ *)                   echo "node-pkg" ;;
         pytest*|"python -m pytest"*|jest*|vitest* \
-        |"cargo test"*|"go test"*|"dotnet test"*)        echo "test" ;;
-        docker\ *|kubectl\ *|helm\ *|podman\ *)          echo "container" ;;
+        |"cargo test"*|"go test"*|"dotnet test"*)         echo "test" ;;
+        docker\ *|kubectl\ *|helm\ *|podman\ *)           echo "container" ;;
         make\ *|cmake\ *|gradle*|mvn\ *|"dotnet build"*) echo "build" ;;
-        curl\ *|wget\ *|http\ *)                         echo "http" ;;
-        ssh\ *|scp\ *|rsync\ *)                          echo "remote" ;;
-        *)                                               echo "shell" ;;
+        curl\ *|wget\ *|http\ *)                          echo "http" ;;
+        ssh\ *|scp\ *|rsync\ *)                           echo "remote" ;;
+        *)                                                echo "shell" ;;
     esac
 }
 
@@ -115,10 +100,10 @@ main() {
     # Determine category — no content stored
     local category
     if [ "$tool_name" = "Bash" ]; then
-        # Extract first two tokens only, discard everything else
+        # Extract first two tokens THEN discard — do not truncate before tokenizing
         local cmd_prefix
         cmd_prefix=$(echo "$input" | jq -r '.tool_input.command // ""' 2>/dev/null \
-            | head -c 80 | awk '{print $1, $2}')
+            | awk '{print $1, $2}')
         category=$(categorize_bash "$cmd_prefix")
     else
         category="$tool_name"
@@ -172,12 +157,18 @@ main() {
     local tmp
     tmp=$(mktemp "${obs_file}.XXXXXX") || { log_error "Cannot mktemp"; exit 0; }
     printf '%s\n' "$record" > "$tmp"
-    cat "$tmp" >> "$obs_file" 2>/dev/null || true
+    if ! cat "$tmp" >> "$obs_file" 2>/dev/null; then
+        log_error "Failed to append observation to $obs_file"
+    fi
     rm -f "$tmp"
 
-    # Periodic purge: ~1% of calls (avoids overhead on every call)
+    # Periodic purge: ~1% of calls — use flock to prevent concurrent purge races
     if [ $((RANDOM % 100)) -eq 0 ]; then
-        purge_old_observations "$obs_file"
+        if command -v flock &>/dev/null; then
+            flock -n "$obs_file" purge_old_observations "$obs_file" 2>/dev/null || true
+        else
+            purge_old_observations "$obs_file"
+        fi
     fi
 }
 

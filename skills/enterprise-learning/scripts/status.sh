@@ -44,10 +44,12 @@ get_project_hash() {
     echo "global"
 }
 
+# Uses jq for float comparison — no bc dependency
 confidence_bar() {
     local confidence="$1"
-    local filled=$(echo "scale=0; $confidence * 10 / 1" | bc 2>/dev/null || echo "5")
-    local bar=""
+    local filled
+    filled=$(jq -rn --argjson c "$confidence" '$c * 10 | round | if . > 10 then 10 elif . < 0 then 0 else . end')
+    local bar="" i
     for i in $(seq 1 10); do
         if [ "$i" -le "$filled" ]; then bar="${bar}█"; else bar="${bar}░"; fi
     done
@@ -55,12 +57,12 @@ confidence_bar() {
 }
 
 confidence_label() {
-    local c="$1"
-    if (( $(echo "$c >= 0.80" | bc -l 2>/dev/null || echo 0) )); then echo "strong"
-    elif (( $(echo "$c >= 0.60" | bc -l 2>/dev/null || echo 0) )); then echo "moderate"
-    elif (( $(echo "$c >= 0.40" | bc -l 2>/dev/null || echo 0) )); then echo "tentative"
-    else echo "weak"
-    fi
+    jq -rn --argjson c "$1" '
+        if $c >= 0.80 then "strong"
+        elif $c >= 0.60 then "moderate"
+        elif $c >= 0.40 then "tentative"
+        else "weak"
+        end'
 }
 
 print_instinct() {
@@ -81,11 +83,8 @@ print_instinct() {
     evidence=$(jq -r '.evidence_count' "$file")
     updated=$(jq -r '.updated_at' "$file" | cut -c1-10)
 
-    local bar label
-    bar=$(confidence_bar "$confidence")
-    label=$(confidence_label "$confidence")
-
-    printf '  %-30s [%s] %s (%.2f — %s)\n' "$id" "$bar" "$domain" "$confidence" "$label"
+    printf '  %-30s [%s] %s (%.2f — %s)\n' \
+        "$id" "$(confidence_bar "$confidence")" "$domain" "$confidence" "$(confidence_label "$confidence")"
     printf '    when: %s\n' "$trigger"
     printf '    do:   %s\n' "$action"
     printf '    evidence: %d observations  updated: %s\n' "$evidence" "$updated"
@@ -101,7 +100,6 @@ print_section() {
 
     printf '┌─ %s (%d instincts)\n' "$title" "${#files[@]}"
 
-    # Group by domain
     local domains
     domains=$(for f in "${files[@]}"; do jq -r '.domain' "$f" 2>/dev/null; done | sort -u)
 
@@ -120,38 +118,32 @@ print_section() {
 # ── Main ───────────────────────────────────────────────────────────────────────
 main() {
     command -v jq &>/dev/null || { echo "Error: jq is required."; exit 1; }
-    command -v bc &>/dev/null || { echo "Error: bc is required."; exit 1; }
 
-    local project_hash project_name obs_count
-
+    local project_hash
     project_hash=$(get_project_hash)
 
-    if [ "$SHOW_JSON" = false ]; then
-        printf '\n╔══ Enterprise Claude Instincts ══╗\n\n'
-    fi
+    [ "$SHOW_JSON" = false ] && printf '\n╔══ Enterprise Claude Instincts ══╗\n\n'
 
-    # Project-scoped instincts
     if [ "$SCOPE" = "project" ] && [ "$project_hash" != "global" ]; then
+        local project_name obs_count last_analyzed
         project_name=$(jq -r '.name // "unknown"' \
             "$INSTINCT_HOME/projects/$project_hash/project.json" 2>/dev/null || echo "unknown")
         obs_count=$(wc -l < "$INSTINCT_HOME/projects/$project_hash/observations/obs.jsonl" 2>/dev/null || echo "0")
+        last_analyzed="never"
+        local wm_file="$INSTINCT_HOME/projects/$project_hash/observations/.last_analyzed"
+        [ -f "$wm_file" ] && last_analyzed="$(cut -c1-10 "$wm_file")"
 
-        printf 'Project: %s [%s]  |  Observations: %s\n\n' \
-            "$project_name" "$project_hash" "$obs_count"
+        printf 'Project: %s [%s]  |  Observations: %s  |  Last analyzed: %s\n\n' \
+            "$project_name" "$project_hash" "$obs_count" "$last_analyzed"
 
         print_section "Project Instincts (auto-learned)" \
             "$INSTINCT_HOME/projects/$project_hash/instincts/personal"
-
         print_section "Project Instincts (imported)" \
             "$INSTINCT_HOME/projects/$project_hash/instincts/inherited"
     fi
 
-    # Global instincts
-    print_section "Global Instincts (auto-learned)" \
-        "$INSTINCT_HOME/instincts/personal"
-
-    print_section "Global Instincts (imported from team)" \
-        "$INSTINCT_HOME/instincts/inherited"
+    print_section "Global Instincts (auto-learned)"    "$INSTINCT_HOME/instincts/personal"
+    print_section "Global Instincts (imported from team)" "$INSTINCT_HOME/instincts/inherited"
 
     if [ "$SHOW_ALL" = true ] && [ -d "$INSTINCT_HOME/projects" ]; then
         printf '── Other Projects ──\n\n'
@@ -164,9 +156,7 @@ main() {
         done
     fi
 
-    if [ "$SHOW_JSON" = false ]; then
-        echo "Commands: /instinct-learn  /instinct-export  /instinct-import"
-    fi
+    [ "$SHOW_JSON" = false ] && echo "Commands: /instinct-learn  /instinct-export  /instinct-import"
 }
 
 main "$@"

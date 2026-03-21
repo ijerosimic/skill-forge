@@ -24,10 +24,10 @@ MIN_CONFIDENCE="0.50"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -o|--output)          OUTPUT_FILE="${2:-}"; shift ;;
-        --include-project)    INCLUDE_PROJECT=true ;;
-        --domain)             DOMAIN_FILTER="${2:-}"; shift ;;
-        --min-confidence)     MIN_CONFIDENCE="${2:-0.50}"; shift ;;
+        -o|--output)       OUTPUT_FILE="${2:-}"; shift ;;
+        --include-project) INCLUDE_PROJECT=true ;;
+        --domain)          DOMAIN_FILTER="${2:-}"; shift ;;
+        --min-confidence)  MIN_CONFIDENCE="${2:-0.50}"; shift ;;
         *) ;;
     esac
     shift
@@ -52,11 +52,8 @@ get_project_hash() {
 }
 
 collect_instincts() {
-    local dir="$1"
+    local dir="$1" domain_filter="$2" min_conf="$3"
     [ -d "$dir" ] || return
-
-    local domain_filter="$2"
-    local min_conf="$3"
 
     for f in "$dir"/*.json; do
         [ -e "$f" ] || continue
@@ -68,25 +65,22 @@ collect_instincts() {
             [ "$d" = "$domain_filter" ] || continue
         fi
 
-        # Apply confidence filter
-        local c
-        c=$(jq -r '.confidence // 0' "$f" 2>/dev/null || echo "0")
-        if ! (( $(echo "$c >= $min_conf" | bc -l 2>/dev/null || echo 0) )); then
-            continue
-        fi
+        # Apply confidence filter using jq — no bc dependency
+        local passes
+        passes=$(jq -rn --argjson f "$(jq -r '.confidence // 0' "$f")" \
+            --argjson min "$min_conf" 'if $f >= $min then "yes" else "no" end' 2>/dev/null || echo "no")
+        [ "$passes" = "yes" ] || continue
 
-        # Emit instinct — strip any internal project hash from scope field for privacy
-        jq -c '. | .scope = if .scope == "project" then "imported" else .scope end' "$f" 2>/dev/null
+        # Emit instinct — normalize scope field for export
+        jq -c '.scope = "imported"' "$f" 2>/dev/null
     done
 }
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 main() {
     command -v jq &>/dev/null || { echo "Error: jq is required." >&2; exit 1; }
-    command -v bc &>/dev/null || { echo "Error: bc is required." >&2; exit 1; }
 
     local instincts=()
-    local project_hash
 
     # Collect global instincts
     while IFS= read -r line; do
@@ -95,9 +89,10 @@ main() {
 
     # Optionally include project instincts
     if [ "$INCLUDE_PROJECT" = true ]; then
+        local project_hash
         project_hash=$(get_project_hash)
         if [ "$project_hash" != "global" ]; then
-            fprintf 'Including project instincts (scope will be marked "imported" in export).\n' >&2
+            printf 'Including project instincts (marked "imported" in export).\n' >&2
             while IFS= read -r line; do
                 instincts+=("$line")
             done < <(collect_instincts \
@@ -113,28 +108,24 @@ main() {
         exit 0
     fi
 
-    # Build export envelope
+    # Hash exporter identity — share who exported without exposing PII
     local exported_by
-    exported_by=$(git config user.email 2>/dev/null || echo "unknown")
-    # Hash the email for privacy — share identity without exposing PII
-    exported_by=$(hash_value "$exported_by")
+    exported_by=$(hash_value "$(git config user.email 2>/dev/null || echo "unknown")")
 
     local payload
     payload=$(printf '%s\n' "${instincts[@]}" | jq -sc \
         --arg version "1.0" \
         --arg exported_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --arg exported_by "$exported_by" \
-        --argjson count "${#instincts[@]}" '
-    {
-        schema: "enterprise-claude-instincts",
-        version: $version,
-        exported_at: $exported_at,
-        exported_by: $exported_by,
-        count: $count,
-        instincts: .
-    }')
+        --argjson count "${#instincts[@]}" '{
+            schema: "enterprise-claude-instincts",
+            version: $version,
+            exported_at: $exported_at,
+            exported_by: $exported_by,
+            count: $count,
+            instincts: .
+        }')
 
-    # Output
     if [ -n "$OUTPUT_FILE" ]; then
         echo "$payload" > "$OUTPUT_FILE"
         printf 'Exported %d instincts to %s\n' "${#instincts[@]}" "$OUTPUT_FILE" >&2

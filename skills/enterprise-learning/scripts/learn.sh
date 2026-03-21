@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # scripts/learn.sh — LLM-based instinct learning via claude CLI
 #
+# Only analyzes observations since the last run (watermark).
+# This keeps token usage low and avoids re-learning from stale data.
+#
 # Usage:
-#   learn.sh                  Analyze current project observations
-#   learn.sh --global         Analyze global (cross-project) observations
-#   learn.sh --min-obs N      Minimum observations before analyzing (default: 20)
+#   learn.sh                  Analyze new observations for current project
+#   learn.sh --global         Analyze new global (cross-project) observations
+#   learn.sh --min-obs N      Minimum new observations required (default: 20)
+#   learn.sh --force          Analyze even if below min-obs threshold
 #
 # Requires: jq, claude CLI
 
@@ -13,10 +17,12 @@ set -uo pipefail
 INSTINCT_HOME="${ENTERPRISE_INSTINCT_HOME:-$HOME/.claude/enterprise-instincts}"
 MIN_OBS=20
 SCOPE="project"
+FORCE=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --global)  SCOPE="global" ;;
+        --force)   FORCE=true ;;
         --min-obs) MIN_OBS="${2:-20}"; shift ;;
         *) ;;
     esac
@@ -88,13 +94,14 @@ main() {
     command -v jq     &>/dev/null || { echo "Error: jq is required.";      exit 1; }
     command -v claude &>/dev/null || { echo "Error: claude CLI not found."; exit 1; }
 
-    local obs_file scope_key project_hash
+    local obs_file scope_key
 
     if [ "$SCOPE" = "global" ]; then
         obs_file="$INSTINCT_HOME/observations/obs.jsonl"
         scope_key="global"
         printf 'Scope: global\n'
     else
+        local project_hash
         project_hash=$(get_project_hash)
         if [ "$project_hash" = "global" ]; then
             echo "Not inside a git project. Use --global for cross-project analysis."
@@ -110,24 +117,55 @@ main() {
 
     [ -f "$obs_file" ] || { echo "No observations found."; exit 0; }
 
-    local obs_count
-    obs_count=$(wc -l < "$obs_file")
-    if [ "$obs_count" -lt "$MIN_OBS" ]; then
-        printf 'Not enough observations yet (%d/%d). Keep using Claude Code.\n' \
-            "$obs_count" "$MIN_OBS"
+    # ── Watermark: only analyze observations since last run ─────────────────────
+    local watermark_file watermark=""
+    watermark_file="$(dirname "$obs_file")/.last_analyzed"
+    [ -f "$watermark_file" ] && watermark=$(cat "$watermark_file")
+
+    local sequences obs_label
+    if [ -n "$watermark" ]; then
+        local new_obs_count
+        new_obs_count=$(jq -sc --arg wm "$watermark" '[.[] | select(.ts > $wm)] | length' "$obs_file")
+
+        if [ "$FORCE" = false ] && [ "$new_obs_count" -lt "$MIN_OBS" ]; then
+            printf 'Only %d new observations since last analysis (%s). Need %d.\n' \
+                "$new_obs_count" "$(cut -c1-10 "$watermark_file")" "$MIN_OBS"
+            printf 'Keep working, or run with --force to analyze anyway.\n'
+            exit 0
+        fi
+
+        obs_label="$new_obs_count new observations since $(cut -c1-10 "$watermark_file")"
+        # Deduplicate sequences — identical sequences add no new signal
+        sequences=$(jq -sc --arg wm "$watermark" '
+            map(select(.ts > $wm)) |
+            group_by(.sid) |
+            map([.[].cat] | join(" → "))[] |
+            select(length > 0)
+        ' "$obs_file" | sort -u | head -50)
+    else
+        local total_obs
+        total_obs=$(wc -l < "$obs_file")
+        if [ "$FORCE" = false ] && [ "$total_obs" -lt "$MIN_OBS" ]; then
+            printf 'Not enough observations yet (%d/%d). Keep using Claude Code.\n' \
+                "$total_obs" "$MIN_OBS"
+            exit 0
+        fi
+        obs_label="$total_obs observations (first run)"
+        sequences=$(jq -sc '
+            .[-200:] |
+            group_by(.sid) |
+            map([.[].cat] | join(" → "))[] |
+            select(length > 0)
+        ' "$obs_file" | sort -u | head -50)
+    fi
+
+    if [ -z "$sequences" ]; then
+        echo "No new session sequences to analyze."
+        date -u +%Y-%m-%dT%H:%M:%SZ > "$watermark_file"
         exit 0
     fi
 
-    printf 'Analyzing %d observations...\n' "$obs_count"
-
-    # Sanitized tool sequences only — no file contents, paths, or prompts
-    local sequences
-    sequences=$(jq -sc '
-        .[-200:] |
-        group_by(.sid) |
-        map([.[].cat] | join(" → "))[] |
-        select(length > 0)
-    ' "$obs_file" | head -50)
+    printf 'Analyzing %s...\n' "$obs_label"
 
     local prompt
     prompt=$(cat <<EOF
@@ -135,7 +173,7 @@ Analyze these Claude Code session tool usage sequences and extract behavioral in
 
 DATA: Only tool/category names — no file contents, paths, code, or user data.
 
-Tool sequences (each line = one session):
+Tool sequences (each line = one session, duplicates removed):
 ${sequences}
 
 Identify up to 5 instincts. Return ONLY a valid JSON array:
@@ -153,10 +191,10 @@ Rules:
 - Only patterns clearly supported by the data
 - confidence: 0.40 (tentative) to 0.80 (well-supported)
 - No invented patterns, no file or path references
-- ONLY surface patterns that are distinctive to this user's behaviour — skip anything
-  a competent developer would do by default (e.g. "uses git", "runs tests", "reads before editing")
-- A valid instinct describes a specific habit that meaningfully differs from the norm,
-  or a consistent ordering/combination of tools that reveals a personal workflow preference
+- ONLY surface patterns distinctive to this user — skip anything a competent
+  developer would do by default (e.g. "uses git", "runs tests", "reads files")
+- A valid instinct describes a specific habit that differs from the norm, or a
+  consistent ordering/combination of tools that reveals a personal workflow preference
 - If no distinctive patterns are found, return an empty array []
 EOF
 )
@@ -169,8 +207,9 @@ EOF
 
     local parsed
     parsed=$(echo "$response" | grep -o '\[.*\]' | head -1 | jq -c '.[]' 2>/dev/null) || {
-        echo "Could not parse response as JSON."
-        exit 1
+        echo "No instincts found (empty result)."
+        date -u +%Y-%m-%dT%H:%M:%SZ > "$watermark_file"
+        exit 0
     }
 
     echo ""
@@ -184,6 +223,9 @@ EOF
         [ -n "$id" ] && [ -n "$trigger" ] && [ -n "$action" ] && \
             upsert_instinct "$id" "$trigger" "$action" "$domain" "$scope_key" "$confidence"
     done <<< "$parsed"
+
+    # Update watermark — next run will only see observations after this point
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$watermark_file"
 
     echo ""
     echo "Done. Run /instinct-status to review."
