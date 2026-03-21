@@ -138,7 +138,7 @@ DATA: Only tool/category names — no file contents, paths, code, or user data.
 Tool sequences (each line = one session):
 ${sequences}
 
-Identify up to 5 distinct behavioral patterns. Return ONLY a valid JSON array:
+Identify up to 5 instincts. Return ONLY a valid JSON array:
 [
   {
     "id": "kebab-case-id",
@@ -153,6 +153,11 @@ Rules:
 - Only patterns clearly supported by the data
 - confidence: 0.40 (tentative) to 0.80 (well-supported)
 - No invented patterns, no file or path references
+- ONLY surface patterns that are distinctive to this user's behaviour — skip anything
+  a competent developer would do by default (e.g. "uses git", "runs tests", "reads before editing")
+- A valid instinct describes a specific habit that meaningfully differs from the norm,
+  or a consistent ordering/combination of tools that reveals a personal workflow preference
+- If no distinctive patterns are found, return an empty array []
 EOF
 )
 
