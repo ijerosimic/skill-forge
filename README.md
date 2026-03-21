@@ -12,7 +12,7 @@ skills/          Claude Code skills (slash commands, hooks, scripts)
 
 | Skill | Description |
 |---|---|
-| [enterprise-learning](./skills/enterprise-learning/) | Privacy-first continuous learning — observes Claude Code sessions, extracts behavioral instincts, supports team sharing. Enterprise-adapted from the open-source continuous-learning pattern. |
+| [enterprise-learning](./skills/enterprise-learning/) | Privacy-first continuous learning — observes Claude Code sessions, extracts behavioral instincts, supports team sharing. Enterprise-adapted from [@affaan-m's continuous-learning-v2](https://github.com/affaan-m/everything-claude-code/blob/main/skills/continuous-learning-v2/SKILL.md). |
 
 ## Usage
 

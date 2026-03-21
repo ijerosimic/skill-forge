@@ -2,6 +2,8 @@
 
 A privacy-first, enterprise-adapted version of the continuous-learning pattern for Claude Code.
 
+> Based on [continuous-learning-v2](https://github.com/affaan-m/everything-claude-code/blob/main/skills/continuous-learning-v2/SKILL.md) by [@affaan-m](https://github.com/affaan-m).
+
 ## What's different from the original
 
 | Concern | Original (v2.1) | This version |
